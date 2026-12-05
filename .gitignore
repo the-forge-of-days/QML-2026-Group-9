@@ -1,14 +1,6 @@
-# R
+*.DS_Store
+
+.Rproj.user
 .Rhistory
-.Rapp.history
 .RData
-.RDataTmp
 .Ruserdata
-.Rproj.user/
-
-# Quarto
-.quarto/
-_freeze/
-
-# macOS
-.DS_Store
