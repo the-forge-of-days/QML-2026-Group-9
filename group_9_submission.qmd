@@ -1,0 +1,1306 @@
+---
+title: "QML 2026 Data analysis report"
+author: "GROUP 9"
+date: last-modified
+bibliography: references.bib
+format:
+  html: default
+  pdf:
+    pdf-engine: lualatex
+    monofont: "Arial Unicode MS"
+  
+---
+
+|                     |                                                 |
+|---------------------|-------------------------------------------------|
+| Group Project title | Speaker Sex and Vowel Formants: A Bayesian Reanalysis of Hillenbrand et al. (1995)                              |
+| Group members       | B311469, B312909, B313405, B315049, B315847 |
+
+## Background
+
+This document reports a re-analysis of the data in @hillenbrand_acoustic_1995. The original study aimed to replicate and extend the classic study of vowel acoustics by @peterson_control_1952, and to describe the acoustic characteristics of American English vowels. It examined how the vowels differ in duration, fundamental frequency (f0) and formant frequencies, and how well these measurements separate the vowels from one another.\
+The study recorded 45 men, 48 women and 46 children aged 10 to 12 (27 boys and 19 girls). Most speakers (87%) were raised in Michigan's lower peninsula. Each speaker produced 12 vowels in /hVd/ words (heed, hid, hayed, head, had, hod, hawed, hoed, hood, who'd, hud, heard), giving 1,668 vowel tokens.\
+For each token, the authors measured vowel duration, f0 and the first four formants (F1–F4). Formant values were sampled at the point where the formant pattern was judged to be maximally steady. The recordings were also presented to a panel of listeners for identification, and discriminant analysis was used to classify the vowels from different combinations of the acoustic measurements.
+
+### Research Questions/Hypotheses
+
+Due to the scope of this project, we define the acoustic characteristics of a vowel as its first and second formants (F1 and F2). If speaker sex affects these characteristics, then we expect to observe different F1 and F2 values for female and male speakers after accounting for speaker age (adult vs child). Based on these premises, we will assess the following scientific hypotheses:\
+•	H1: For both adults and children, female speakers produce higher F1 and F2 than male speakers do.\
+•	H2: For both adults and children, the difference in F1 and F2 between female and male speakers varies across vowels.\
+It should be noted that @hillenbrand_acoustic_1995 report mean formant values for men, women and children, with women's F1 and F2 higher than men's for every vowel, but within this publication, the authors have not assessed whether this is statistically significant, and boys and girls were pooled together as children.
+
+## Methods
+
+Since we are re-analysing preexisting data, we are focusing on the statistical analysis (see 'Background' for a summary of the procedure and materials of the original study). To address the research hypotheses, we will fit four Bayesian regression models, two for adults and two for children, testing F1 and F2 frequencies as a function of speaker sex (female / male) in interaction with vowel.\
+Given our hypotheses, we predict the following results (i.e. statistical hypotheses):\
+•	H1: Within each age group, female speakers have higher mean F1 and F2 frequencies than male speakers for each vowel.\
+• H2: For all four models, if we compare the speaker-sex/vowel interaction terms in our models, we expect to see at least one interaction term that significantly differ from the rest.\
+The null hypothesis for both cases would be a lack of significant differences between compared parameters. 
+
+### Open Research statement
+
+The Research Compendium of this study (including data and code) is available at https://github.com/the-forge-of-days/QML-2026-Group-9. The Compendium is structured thus:\
+•	The data folder contains the data from @hillenbrand_acoustic_1995 in h95.csv, and the cache folder contains the cached output of the brms models we fit below.\
+•	h95.csv has one row per vowel token (speaker type, speaker, vowel, duration, f0 and F1–F3), as distributed by Santiago Barreda.\
+•	The analysis file is group_9_submission.qmd. Running the code in this file will reproduce the analysis. Note that the Bayesian analyses are cached.\
+
+## Data
+
+### Reading and Processing Data
+
+For this project analysis, we have used the following packages:
+
+```{r}
+#| label: preparations
+#| message: false
+#| warning: false
+#| results: hide
+
+#installing packages
+library(tidyverse)
+library(brms)
+library(bayesplot)
+library(tidybayes)
+library(ggdist)
+library(ggridges)
+library(showtext)
+library(sysfonts)
+library(patchwork)
+library(purrr)
+```
+
+Here is the setup and data reading:
+```{r}
+#| label: setup
+
+figure_dir <- file.path("figures")
+for (dir in figure_dir) {
+  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+}
+
+h95 <- read.csv("data/h95.csv")
+```
+
+Since we are working with phonetics and IPA, for proper IPA symbol display, we are using specific display fonts, as well as Cairo to render our tables and figures. We also changed the Quarto document's monofont to Arial Unicode MS in order to display IPA symbols in code chunks in PDFs; this is done by editing the Quarto YAML, and is not shown in the rendered documents.
+```{r}
+#| label: ipa-fonts
+#| message: false
+#| 
+font_add(
+  family = "ipa_font",
+  regular = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
+)
+showtext_auto()
+knitr::opts_chunk$set(dev = "cairo_pdf")
+```
+
+The dataset has 8 columns. A preview is generated here to show the column names:
+```{r}
+#| label: tlb-data-viewing
+#| tbl-cap: 'First 10 rows of the dataset used in the analysis'
+h95 |>
+  head(10) |>
+  knitr::kable()
+```
+Definitions for each column:\
+type: describes the speaker's age and sex ('b' for boy, 'g' for girl, 'm' for adult men, 'w' for adult women')\
+speaker: the speaker's number\
+vowel: the vowel in the /hVd/ word produced\
+dur: the vowel duration (unused in analysis)
+f0: F0 frequency in Hz\
+f1: F1 frequency in Hz\
+f2: F2 frequency in Hz(unused in analysis)\
+f3: F3 frequency in Hz(unused in analysis)\
+
+We verified that the dataset published by @hillenbrand_acoustic_1995 is clean and organised， with balanced distribution of participant age and sex, vowel sounds, and without unexpected NA or non-positive values:
+
+```{r}
+#| label: data cleaning
+h95 |> count(type)
+h95 |> count(vowel)
+sum(is.na(h95))
+range(h95$f1)
+range(h95$f2)
+```
+
+The original dataset uses ASCII-coded vowel transcription rather than standard IPA, so we have created a tribble matching the transcriptions in the dataset to IPA:
+```{r}
+#| label: IPA matching
+vowel_info <- tribble(
+  ~vowel, ~ipa, ~word,
+  "i",    "i",  "heed",
+  "I",    "ɪ",  "hid",
+  "e",    "e",  "hayed",
+  "E",    "ɛ",  "head",
+  "{",    "æ",  "had",
+  "A",    "ɑ",  "hod",
+  "O",    "ɔ",  "hawed",
+  "o",    "o",  "hoed",
+  "U",    "ʊ",  "hood",
+  "u",    "u",  "who'd",
+  "V",    "ʌ",  "hud",
+  "3'",   "ɝ",  "heard") |>
+  mutate(label = paste0(ipa, " (", word, ")"))
+```
+
+And appended them to the dataframe:
+```{r}
+#| label: appending IPA
+h95 <- h95 |>
+  mutate(
+    vowel = as.character(vowel)) |>
+  left_join(vowel_info |> select(vowel, ipa, label), by = "vowel") |>
+  mutate(
+    ipa = factor(ipa, levels = vowel_info$ipa),
+    label = factor(label, levels = vowel_info$label))
+```
+
+The main dataframe now looks like this:
+```{r}
+#| label: tbl-new-visualisation
+#| tbl-cap: 'First 10 rows of dataframe after appending new columns'
+h95 |>
+  head(10) |>
+  knitr::kable()
+```
+
+We have decided to analyse data from adults and children separately, since we do not plan on investigating the effect of speaker age on vowel formant frequencies.\
+The original dataset's 'type' column already distinguishes both speaker sex and age, but to make it more intuitive, we have appended a 'speaker_group' column where speakers are categorised into adult men, adult women, boys, and girls. We have also appended a 'sex' column where speakers are categorized into males and females (regardless of age), and an 'age_group' column where speakers are categorised into adults and children (regardless of sex).\
+We have also mutated string variables into factors:
+```{r}
+#| label: transform-data
+
+h95 <- h95 |>
+  mutate(
+    sex = ifelse(
+      type %in% c("m", "b"),
+      "Male",
+      "Female"),
+    age_group = ifelse(
+      type %in% c("m", "w"),
+      "Adult",
+      "Child"),
+    speaker_group = ifelse(
+      type == "m", "Adult men",
+      ifelse(type == "w", "Adult women",
+      ifelse(type == "b", "Boys", "Girls"))),
+    sex = factor(
+      sex,
+      levels = c("Female", "Male")),
+    age_group = factor(
+      age_group,
+      levels = c("Adult", "Child")),
+    speaker_group = factor(
+      speaker_group,
+      levels = c("Adult men", "Adult women", "Boys", "Girls")),
+    vowel = factor(vowel),
+    speaker = factor(speaker)
+  )
+```
+
+### Descriptive statistics
+
+We have summarised the mean and standard deviation values for F1 and F2 frequencies, grouped by sex (both adults and children included):
+
+```{r}
+#| label: descriptive-sex
+
+h95 |>
+  group_by(sex) |>
+  summarise(
+    F1_mean = mean(f1),
+    F1_sd = sd(f1),
+    F2_mean = mean(f2),
+    F2_sd = sd(f2)
+  )
+```
+
+By age (both males and females included):
+```{r}
+#| label: descriptive-age
+
+h95 |>
+  group_by(age_group) |>
+  summarise(
+    F1_mean = mean(f1),
+    F1_sd = sd(f1),
+    F2_mean = mean(f2),
+    F2_sd = sd(f2))
+```
+
+And by both sex and age.
+```{r}
+#| label: descriptive-groups
+
+h95 |>
+  group_by(speaker_group) |>
+  summarise(
+    F1_mean = mean(f1),
+    F1_sd = sd(f1),
+    F2_mean = mean(f2),
+    F2_sd = sd(f2))
+```
+
+To make the later analyses easier, we have separated the dataframes by age:
+```{r}
+#| label: split-data
+
+data_adult <- h95 |>
+  filter(age_group == "Adult")
+
+data_child <- h95 |>
+  filter(age_group == "Child")
+```
+
+To better visualise the data, we created unified colour and theme settings for the groups:
+```{r}
+sex_colours <- c(Female = "#D55E00", Male = "#0072B2")
+age_colours <- c(Adult = "grey25", Child = "#009E73")
+group_colours <- c(`Adult men` = "#0072B2", `Adult women` = "#D55E00", Boys = "#56B4E9", Girls = "#E69F00")
+font_family <- 'ipa_font'
+theme_set(
+  theme_minimal(base_size = 12, base_family = font_family) +
+    theme(
+      panel.grid.minor = element_blank(),
+      strip.text = element_text(face = "bold", size = 12),
+      legend.position = "top",
+      plot.margin = margin(5, 10, 5, 5)))
+```
+
+We have also created a pivoted dataframe for visualisation purposes: 
+```{r}
+#| label: pivot longer
+h95_long <- h95 |>
+  pivot_longer(c(f1, f2), names_to = "formant", values_to = "hz") |>
+  mutate(formant = toupper(formant))
+```
+
+### Data Visualisation
+
+We first decided to visualise the vowel space.
+```{r}
+#| label: fig-vowel-space
+#| fig-cap: "Vowel space by speaker sex and age group. Orange dots represent data from female speakers and blue dots represent data from male speakers. The vertical axis shows F1 frequency, and the horizontal axis shows F2 frequency, both reported in Hz. The left distributions represent data from adult speakers and the right ones represent data from children. Note that both axes are in decreasing frequencies when read in the conventional directions."
+#| fig-height: 5
+#| message: false
+
+group_means <- h95 |>
+  group_by(age_group, sex, ipa) |>
+  summarise(f1 = mean(f1), f2 = mean(f2), .groups = "drop")
+
+vowel_hulls <- group_means |>
+  group_by(age_group, sex) |>
+  slice(chull(f2, f1)) |>
+  ungroup()
+
+fig_vowel_space <- ggplot() +
+  geom_point(
+    data = h95, aes(f2, f1, colour = sex),
+    size = 0.4, alpha = 0.12) +
+  geom_polygon(
+    data = vowel_hulls,
+    aes(f2, f1, colour = sex, fill = sex, group = sex),
+    alpha = 0.08, linewidth = 0.5) +
+  geom_label(
+    data = group_means, aes(f2, f1, label = ipa, colour = sex),
+    size = 4.2, family = font_family, linewidth = 0,
+    label.padding = unit(0.08, "lines"), fill = alpha("white", 0.75),
+    show.legend = FALSE) +
+  scale_x_reverse(breaks = seq(500, 3500, 500)) +
+  scale_y_reverse(breaks = seq(300, 1300, 200)) +
+  scale_colour_manual(values = sex_colours, aesthetics = c("colour", "fill")) +
+  facet_wrap(~ age_group) +
+  labs(x = "F2 (Hz)", y = "F1 (Hz)", 
+       colour = "Speaker sex", fill = "Speaker sex") +
+  guides(colour = guide_legend(override.aes = list(size = 2, alpha = 1)))
+
+ggsave("figures/vowel_space.png", height = 5)
+
+fig_vowel_space
+```
+
+Now we have a good idea about what each vowel 'looks' like in terms of F1 and F2 for each speaker group. In general, it appears that adult women have higher F1 and F2 frequencies than adult men, while the differences are much less noticeable in children. Note that this is an observation and not a statistical conclusion.\
+To better visualise the differences between groups, we decided to follow up with a ridge plot. We start by defining the ridge plot function. This is where our pivoted dataframe starts to come in handy as we can now sort by F1/F2 when plotting.
+```{r}
+#| label: ridge-function
+
+ridge_plot <- function(formant_name) {
+  h95_long |>
+    filter(formant == formant_name, !is.na(hz)) |>
+    ggplot(aes(x = hz, y = fct_rev(label), fill = sex)) +
+    geom_density_ridges(
+      alpha = 0.6, colour = "white", linewidth = 0.35, scale = 1.6,
+      rel_min_height = 0.01, quantile_lines = TRUE, quantiles = 2) +
+    scale_fill_manual(values = sex_colours) +
+    scale_y_discrete(expand = expansion(add = c(0.3, 1.6))) +
+    facet_wrap(~ age_group) +
+    labs(x = paste(formant_name, "(Hz)"), y = NULL, fill = "Speaker sex") +
+    theme(
+      panel.grid.major.y = element_blank(),
+      axis.text.y = element_text(size = 11, vjust = 0))
+}
+```
+
+With the function now defined, we can apply it to the two formant frequencies to generate comparative ridge plots.\
+For F1:
+```{r}
+#| label: fig-ridge-f1
+#| fig-cap: "F1 frequency distribution by vowel and speaker sex. Orange represents women/girls, blue represents men/boys. The horizontal axis shows F1 frequency for each vowel sound on the vertical axis. The white vertical line in each distribution shows the median."
+#| fig-height: 7
+#| message: false
+
+ridge_f1 <- ridge_plot("F1")
+
+ggsave("figures/ridge_f1.png", height = 7)
+
+ridge_f1
+```
+
+For F2:
+```{r}
+#| label: fig-ridge-f2
+#| fig-cap: "F2 frequency distribution by vowel and speaker sex. Orange represents women/girls, blue represents men/boys. The horizontal axis shows F2 frequency for each vowel sound on the vertical axis. The white vertical line in each distribution shows the median."
+#| fig-height: 7
+#| message: false
+
+ridge_f2 <- ridge_plot("F2")
+
+ggsave("figures/ridge_f2.png", height = 7)
+
+ridge_f2
+```
+
+Now we have a good idea about what each vowel's F1/F2 look like for each speaker group. Out of curiosity, we will also look at what the distributions look like with all 12 vowels pooled together with a raincloud plot:
+```{r}
+#| label: fig-raincloud
+#| fig-cap: "Mean formant frequencies by speaker age and sex. The left plot shows F1 frequencies and the right one shows F2 frequencies, both reported in Hz. Each vowel is weighted equally and each point represents the speaker's mean formant frequency across all 12 vowels."
+#| fig-height: 5
+#| message: false
+
+speaker_means <- h95_long |>
+  filter(!is.na(hz)) |>
+  group_by(formant, speaker_group, speaker) |>
+  summarise(hz = mean(hz), .groups = "drop")
+
+fig_raincloud <- speaker_means |>
+  ggplot(aes(x = hz, y = fct_rev(speaker_group), 
+             fill = speaker_group, colour = speaker_group)) +
+  stat_slab(adjust = 0.8, scale = 0.55, justification = -0.2, 
+            alpha = 0.85, colour = NA) +
+  geom_boxplot(
+    width = 0.14, outlier.shape = NA, fill = "white",
+    colour = "grey15", linewidth = 0.35) +
+  stat_dots(side = "left", justification = 1.15, 
+            scale = 0.45, overflow = "compress") +
+  scale_fill_manual(values = group_colours, guide = "none") +
+  scale_colour_manual(values = group_colours, guide = "none") +
+  facet_wrap(~ formant, scales = "free_x") +
+  labs(x = "Mean across the 12 vowels (Hz)", y = NULL) +
+  theme(panel.grid.major.y = element_blank(), 
+        axis.text.y = element_text(size = 12))
+
+ggsave("figures/raincloud_speaker_means.png", height = 5)
+
+fig_raincloud
+```
+We can observe a few interesting tendencies in this plot. For example, male speakers' mean F1 frequency distribution appears narrower than female speakers. This could imply less distinction between different vowel sounds in male speakers. Unfortunately, the scope of our analysis will not cover these possible trends, and they remain preliminary observations with no statistical evidence.
+
+## Regression modelling
+
+### Model Setup
+
+We will now move on to the Bayesian models. As mentioned in the Methods section, we will be fitting four models, separating F1 and F2, as well as adults/children (i.e. adult F1, adult F2, child F1, and child F2). We are choosing to split the data into four different models, instead of fitting one big model with these as coefficients, because our research question is uninterested in the effects of age on formant frequency, or whether F1 frequencies are more different than F2 ones between male and female speakers.\
+Since our hypothesis questions the effects of speaker's sex on formant frequencies, we have the following interaction terms for each model, where $Fn$, the formant, is either F1 or F2:
+$$
+Fn \sim sex + vowel + sex:vowel
+$$
+The models are fitted with brms() in R. Each model is fitted with 4 chains and 2000 iterations per chain. The family of each model is Gaussian as formant frequency is numerical while vowel and speaker sex are categorical; from the data visualisation we can observe that not every formant frequency distribution is strictly normal, especially for F1 frequencies. This is an unfortunate flaw in this analysis, and should be addressed by future, more intensive studies.\
+Below are the codes for each model. They are for adult F1, adult F2, child F1, and child F2, in this order. For each model, the reference sex is female, and the reference vowel is /æ/ ('{' in ASCII, 'had' as /hVd/).
+
+```{r}
+#| label: model-f1-adult
+#| message: false
+
+model_f1_adult <- brm(
+  f1 ~ sex + vowel + sex:vowel,
+  family = gaussian,
+  data = data_adult,
+  cores = 4,
+  seed = 123,
+  file = "cache/model_f1_adult"
+)
+```
+
+```{r}
+#| label: model-f2-adult
+#| message: false
+
+model_f2_adult <- brm(
+  f2 ~ sex + vowel + sex:vowel,
+  family = gaussian,
+  data = data_adult,
+  cores = 4,
+  seed = 123,
+  file = "cache/model_f2_adult"
+)
+```
+
+```{r}
+#| label: model-f1-child
+#| message: false
+
+model_f1_child <- brm(
+  f1 ~ sex + vowel + sex:vowel,
+  family = gaussian,
+  data = data_child,
+  cores = 4,
+  seed = 123,
+  file = "cache/model_f1_child"
+)
+```
+
+```{r}
+#| label: model-f2-child
+#| message: false
+
+model_f2_child <- brm(
+  f2 ~ sex + vowel + sex:vowel,
+  family = gaussian,
+  data = data_child,
+  cores = 4,
+  seed = 123,
+  file = "cache/model_f2_child"
+)
+```
+
+Note that the models are stored in cache, and re-running the code will not rerun the models.\
+
+### Model Summaries
+
+With the models fitted, we will first look at the model summaries, with 80% credible intervals:
+```{r}
+#| label: model-summary
+summary(model_f1_adult, prob = 0.8)
+summary(model_f2_adult, prob = 0.8)
+summary(model_f1_child, prob = 0.8)
+summary(model_f2_child, prob = 0.8)
+```
+
+All four models have converged. For each model, the R hat values are equal to or very close to 1, with the highest being 1.02, and the bulk and tail ESS values are sufficient (100x the number of chains, which gives 400, and our values are much higher than that).\
+As there are a lot of categories for vowel, the summaries for the models are very long. We will visualise the results later. First, we will look at the posterior predictive draws. Since we fitted multiple models, to avoid further cluttering, we will generate one figure for all four fits:
+
+```{r}
+#| label: fig-posterior-draws
+#| fig-cap: 'Posterior draws for each of the four models. The horizotal axis is in Hz.'
+#| fig-height: 5
+#| message: false
+
+ppc_f1_adult <- pp_check(model_f1_adult, ndraws = 50)+
+  labs(title = 'F1, Adults')
+ppc_f2_adult <- pp_check(model_f2_adult, ndraws = 50)+
+  labs(title = 'F2, Adults')
+ppc_f1_child <- pp_check(model_f1_child, ndraws = 50)+
+  labs(title = 'F1, Children')
+ppc_f2_child <- pp_check(model_f2_child, ndraws = 50)+
+  labs(title = 'F2, Children')
+
+fig_ppc <- (ppc_f1_adult + ppc_f1_child + ppc_f2_adult + ppc_f2_child)+
+  plot_layout(ncol = 2)&
+  scale_color_manual(values = c('y' = 'royalblue4', 'yrep' = 'slategray3'),
+                     labels = c('y' = 'Observed', 
+                                'yrep' = 'Posterior draws'))&
+  labs(color = NULL)
+
+ggsave("figures/posterior_predictive.png", height = 5)
+
+fig_ppc
+```
+
+From the posterior draws, we can see that all four models show adequate posterior predictive fits, especially the two F2 models. This suggests that the models have decently reconstructed the empirical data distribution.\
+We will then look at the MCMC trace plots to ensure that the MCMC chains have mixed and converged properly. To do this, we will first extract the model draws:
+
+```{r}
+#| label: model-draws
+#| message: false
+f1_adult_draws <- as_draws_df(model_f1_adult)
+f1_child_draws <- as_draws_df(model_f1_child)
+f2_adult_draws <- as_draws_df(model_f2_adult)
+f2_child_draws <- as_draws_df(model_f2_child)
+```
+
+Examining the MCMC trace plots is an essential posterior check. However, since we have four models and twelve vowels in each model, doing it all together will be extremely visually cramped. This visualisation of the MCMC traces are therefore located in the Appendix section.\
+For all coefficients, the MCMC trace looks well-mixed.
+
+### Results
+
+The models were fitted with the ASCII code ('type' column) as the vowel descriptors. In order to make the reported results read more intuitively, we will first create a new dataframe where the coefficients are labelled with IPA symbols. We will also conveniently combine the reference and the interactions in this step:
+
+```{r}
+#| label: ascii-ipa-mutation
+#| message: false
+f1_adult_edited_draws <- f1_adult_draws |>
+  mutate(
+    `æ (had)`   = b_sexMale,
+    `ɝ (heard)` = b_sexMale + `b_sexMale:vowel3`,
+    `ɑ (hod)`   = b_sexMale + `b_sexMale:vowelA`,
+    `e (hayed)` = b_sexMale + `b_sexMale:vowele`,
+    `ɛ (head)`  = b_sexMale + `b_sexMale:vowelE`,
+    `i (heed)`  = b_sexMale + `b_sexMale:voweli`,
+    `ɪ (hid)`   = b_sexMale + `b_sexMale:vowelI`,
+    `o (hoed)`  = b_sexMale + `b_sexMale:vowelo`,
+    `ɔ (hawed)` = b_sexMale + `b_sexMale:vowelO`,
+    `u (who'd)` = b_sexMale + `b_sexMale:vowelu`,
+    `ʊ (hood)`  = b_sexMale + `b_sexMale:vowelU`,
+    `ʌ (hud)`   = b_sexMale + `b_sexMale:vowelV`
+    )
+
+f2_adult_edited_draws <- f2_adult_draws |>
+  mutate(
+    `æ (had)`   = b_sexMale,
+    `ɝ (heard)` = b_sexMale + `b_sexMale:vowel3`,
+    `ɑ (hod)`   = b_sexMale + `b_sexMale:vowelA`,
+    `e (hayed)` = b_sexMale + `b_sexMale:vowele`,
+    `ɛ (head)`  = b_sexMale + `b_sexMale:vowelE`,
+    `i (heed)`  = b_sexMale + `b_sexMale:voweli`,
+    `ɪ (hid)`   = b_sexMale + `b_sexMale:vowelI`,
+    `o (hoed)`  = b_sexMale + `b_sexMale:vowelo`,
+    `ɔ (hawed)` = b_sexMale + `b_sexMale:vowelO`,
+    `u (who'd)` = b_sexMale + `b_sexMale:vowelu`,
+    `ʊ (hood)`  = b_sexMale + `b_sexMale:vowelU`,
+    `ʌ (hud)`   = b_sexMale + `b_sexMale:vowelV`
+    )
+
+f1_child_edited_draws <- f1_child_draws |>
+  mutate(
+    `æ (had)`   = b_sexMale,
+    `ɝ (heard)` = b_sexMale + `b_sexMale:vowel3`,
+    `ɑ (hod)`   = b_sexMale + `b_sexMale:vowelA`,
+    `e (hayed)` = b_sexMale + `b_sexMale:vowele`,
+    `ɛ (head)`  = b_sexMale + `b_sexMale:vowelE`,
+    `i (heed)`  = b_sexMale + `b_sexMale:voweli`,
+    `ɪ (hid)`   = b_sexMale + `b_sexMale:vowelI`,
+    `o (hoed)`  = b_sexMale + `b_sexMale:vowelo`,
+    `ɔ (hawed)` = b_sexMale + `b_sexMale:vowelO`,
+    `u (who'd)` = b_sexMale + `b_sexMale:vowelu`,
+    `ʊ (hood)`  = b_sexMale + `b_sexMale:vowelU`,
+    `ʌ (hud)`   = b_sexMale + `b_sexMale:vowelV`
+    )
+
+f2_child_edited_draws <- f2_child_draws |>
+  mutate(
+    `æ (had)`   = b_sexMale,
+    `ɝ (heard)` = b_sexMale + `b_sexMale:vowel3`,
+    `ɑ (hod)`   = b_sexMale + `b_sexMale:vowelA`,
+    `e (hayed)` = b_sexMale + `b_sexMale:vowele`,
+    `ɛ (head)`  = b_sexMale + `b_sexMale:vowelE`,
+    `i (heed)`  = b_sexMale + `b_sexMale:voweli`,
+    `ɪ (hid)`   = b_sexMale + `b_sexMale:vowelI`,
+    `o (hoed)`  = b_sexMale + `b_sexMale:vowelo`,
+    `ɔ (hawed)` = b_sexMale + `b_sexMale:vowelO`,
+    `u (who'd)` = b_sexMale + `b_sexMale:vowelu`,
+    `ʊ (hood)`  = b_sexMale + `b_sexMale:vowelU`,
+    `ʌ (hud)`   = b_sexMale + `b_sexMale:vowelV`
+    )
+
+```
+
+Now that we have new model draws with each non-reference vowel's interaction terms combined with the reference, as well as relabelled with IPA symbols, we will get into the visualisation with mcmc_areas().\
+
+```{r}
+#| label: fig-adult-F1-results
+#| message: false
+#| fig-height: 5 
+#| fig-cap: 'Posterior distributions of the estimated speaker-sex induced differences in F1 frequency for each vowel in the adult speaker model. Shaded intervals represent 80% credible intervals; the dashed vertical line indicates no sex difference. Negative values represent lower F1 frequency for male speakers.' 
+fig_adult_F1_results <- mcmc_areas(f1_adult_edited_draws,
+  pars = c(
+    "æ (had)",
+    "ɝ (heard)",
+    "ɑ (hod)",
+    "e (hayed)",
+    "ɛ (head)",
+    "i (heed)",
+    "ɪ (hid)",
+    "o (hoed)",
+    "ɔ (hawed)",
+    "u (who'd)",
+    "ʊ (hood)",
+    "ʌ (hud)"),
+  prob = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(title = 'Posterior speaker sex differences (Adult F1)')
+
+ggsave('figures/results_adult_f1.png', height = 7)
+
+fig_adult_F1_results
+```
+
+```{r}
+#| label: fig-adult-F2-results
+#| message: false
+#| fig-height: 5
+#| fig-cap: 'Posterior distributions of the estimated speaker-sex induced differences in F2 frequency for each vowel in the adult speaker model. Shaded intervals represent 80% credible intervals; the dashed vertical line indicates no sex difference. Negative values represent lower F2 frequency for male speakers.' 
+
+fig_adult_F2_results <- mcmc_areas(f2_adult_edited_draws,
+  pars = c(
+    "æ (had)",
+    "ɝ (heard)",
+    "ɑ (hod)",
+    "e (hayed)",
+    "ɛ (head)",
+    "i (heed)",
+    "ɪ (hid)",
+    "o (hoed)",
+    "ɔ (hawed)",
+    "u (who'd)",
+    "ʊ (hood)",
+    "ʌ (hud)"),
+  prob = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(title = 'Posterior speaker sex differences (Adult F2)')
+
+ggsave('figures/results_adult_f2.png', height = 7)
+
+fig_adult_F2_results
+```
+
+```{r}
+#| label: fig-child-F1-results
+#| message: false
+#| fig-height: 5
+#| fig-cap: 'Posterior distributions of the estimated speaker-sex induced differences in F1 frequency for each vowel in the child speaker model. Shaded intervals represent 80% credible intervals; the dashed vertical line indicates no sex difference. Negative values represent lower F1 frequency for male speakers.' 
+
+fig_child_F1_results <- mcmc_areas(f1_child_edited_draws,
+  pars = c(
+    "æ (had)",
+    "ɝ (heard)",
+    "ɑ (hod)",
+    "e (hayed)",
+    "ɛ (head)",
+    "i (heed)",
+    "ɪ (hid)",
+    "o (hoed)",
+    "ɔ (hawed)",
+    "u (who'd)",
+    "ʊ (hood)",
+    "ʌ (hud)"),
+  prob = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(title = 'Posterior speaker sex differences (Child F1)')
+
+ggsave('figures/results_child_f1.png', height = 7)
+
+fig_child_F1_results
+```
+
+```{r}
+#| label: fig-child-F2-results
+#| message: false
+#| fig-height: 5
+#| fig-cap: 'Posterior distributions of the estimated speaker-sex induced differences in F2 frequency for each vowel in the child speaker model. Shaded intervals represent 80% credible intervals; the dashed vertical line indicates no sex difference. Negative values represent lower F2 frequency for male speakers.' 
+
+fig_child_F2_results <- mcmc_areas(f2_child_edited_draws,
+  pars = c(
+    "æ (had)",
+    "ɝ (heard)",
+    "ɑ (hod)",
+    "e (hayed)",
+    "ɛ (head)",
+    "i (heed)",
+    "ɪ (hid)",
+    "o (hoed)",
+    "ɔ (hawed)",
+    "u (who'd)",
+    "ʊ (hood)",
+    "ʌ (hud)"),
+  prob = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dashed")+
+  labs(title = 'Posterior speaker sex differences (Child F2)')
+
+ggsave('figures/results_child_f2.png', height = 7)
+
+fig_child_F2_results
+```
+
+From the figures, we can observe that the speaker-sex difference in formant frequencies is very apparent in adult speakers, but much less so in child speakers. We can also see some variations between vowels, especially for adults. This is promising for both of our hypotheses outlined in section 1.1.\
+
+#### H1: Female speakers produce higher frequency F1 and F2
+
+We first examine H1, which predicts higher mean F1 and F2 frequencies for female than for male speakers for each vowel within each age group.\
+To put the results into clear numbers, we will pivot the model draws and extract the 80% credible intervals for each model:
+```{r}
+#| label: tbl-f1-adult-ci80
+#| tbl-cap: "Posterior estimates and 80% credible intervals for the effect of adult speaker sex on vowel F1 frequency. The 'Excludes zero' column shows whether the posterior distribution supports a sex difference for that vowel, with the central 80% credible interval excluding zero. The 'Direction' column is negative when male speakers have lower F1 frequencies; positive when female speakers have lower F1 frequencies, and uncertain if the credible interval does not exclude zero." 
+#| message: false
+
+f1_adult_ci80 <- f1_adult_edited_draws |>
+  select(
+    `æ (had)`,
+    `ɝ (heard)`,
+    `ɑ (hod)`,
+    `e (hayed)`,
+    `ɛ (head)`,
+    `i (heed)`,
+    `ɪ (hid)`,
+    `o (hoed)`,
+    `ɔ (hawed)`,
+    `u (who'd)`,
+    `ʊ (hood)`,
+    `ʌ (hud)`
+    ) |>
+  pivot_longer(cols = everything(),
+    names_to = "Vowel", values_to = "Sex_effect") |>
+  group_by(Vowel) |>
+  summarise(Estimate = mean(Sex_effect),
+    `80% CrI lower` = quantile(Sex_effect, 0.10),
+    `80% CrI upper` = quantile(Sex_effect, 0.90),
+    .groups = "drop") |>
+  mutate(
+    `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No")) |>
+  mutate(
+    Direction = case_when(
+      `80% CrI lower` > 0 ~ "Positive",
+      `80% CrI upper` < 0 ~ "Negative",
+      TRUE ~ "Uncertain"))
+
+knitr::kable(f1_adult_ci80, digits = 1)
+```
+
+```{r}
+#| label: tbl-f2-adult-ci80
+#| tbl-cap: "Posterior estimates and 80% credible intervals for the effect of adult speaker sex on vowel F2 frequency. The 'Excludes zero' column shows whether the posterior distribution supports a sex difference for that vowel, with the central 80% credible interval excluding zero. The 'Direction' column is negative when male speakers have lower F2 frequencies; positive when female speakers have lower F2 frequencies, and uncertain if the credible interval does not exclude zero." 
+#| message: false
+
+f2_adult_ci80 <- f2_adult_edited_draws |>
+  select(
+    `æ (had)`,
+    `ɝ (heard)`,
+    `ɑ (hod)`,
+    `e (hayed)`,
+    `ɛ (head)`,
+    `i (heed)`,
+    `ɪ (hid)`,
+    `o (hoed)`,
+    `ɔ (hawed)`,
+    `u (who'd)`,
+    `ʊ (hood)`,
+    `ʌ (hud)`
+    ) |>
+  pivot_longer(cols = everything(),
+    names_to = "Vowel", values_to = "Sex_effect") |>
+  group_by(Vowel) |>
+  summarise(Estimate = mean(Sex_effect),
+    `80% CrI lower` = quantile(Sex_effect, 0.10),
+    `80% CrI upper` = quantile(Sex_effect, 0.90),
+    .groups = "drop") |>
+  mutate(
+    `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No")) |>
+  mutate(
+    Direction = case_when(
+      `80% CrI lower` > 0 ~ "Positive",
+      `80% CrI upper` < 0 ~ "Negative",
+      TRUE ~ "Uncertain"))
+
+knitr::kable(f2_adult_ci80, digits = 1)
+```
+
+```{r}
+#| label: tbl-f1-child-ci80
+#| tbl-cap: "Posterior estimates and 80% credible intervals for the effect of child speaker sex on vowel F1 frequency. The 'Excludes zero' column shows whether the posterior distribution supports a sex difference for that vowel, with the central 80% credible interval excluding zero. The 'Direction' column is negative when male speakers have lower F1 frequencies; positive when female speakers have lower F1 frequencies, and uncertain if the credible interval does not exclude zero." 
+#| message: false
+
+f1_child_ci80 <- f1_child_edited_draws |>
+  select(
+    `æ (had)`,
+    `ɝ (heard)`,
+    `ɑ (hod)`,
+    `e (hayed)`,
+    `ɛ (head)`,
+    `i (heed)`,
+    `ɪ (hid)`,
+    `o (hoed)`,
+    `ɔ (hawed)`,
+    `u (who'd)`,
+    `ʊ (hood)`,
+    `ʌ (hud)`
+    ) |>
+  pivot_longer(cols = everything(),
+    names_to = "Vowel", values_to = "Sex_effect") |>
+  group_by(Vowel) |>
+  summarise(Estimate = mean(Sex_effect),
+    `80% CrI lower` = quantile(Sex_effect, 0.10),
+    `80% CrI upper` = quantile(Sex_effect, 0.90),
+    .groups = "drop") |>
+  mutate(
+    `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No")) |>
+  mutate(
+    Direction = case_when(
+      `80% CrI lower` > 0 ~ "Positive",
+      `80% CrI upper` < 0 ~ "Negative",
+      TRUE ~ "Uncertain"))
+
+knitr::kable(f1_child_ci80, digits = 1)
+```
+
+```{r}
+#| label: tbl-f2_child-ci80
+#| tabl-cap: "Posterior estimates and 80% credible intervals for the effect of child speaker sex on vowel F2 frequency. The 'Excludes zero' column shows whether the posterior distribution supports a sex difference for that vowel, with the central 80% credible interval excluding zero. The 'Direction' column is negative when male speakers have lower F2 frequencies; positive when female speakers have lower F2 frequencies, and uncertain if the credible interval does not exclude zero." 
+#| message: false
+
+f2_child_ci80 <- f2_child_edited_draws |>
+  select(
+    `æ (had)`,
+    `ɝ (heard)`,
+    `ɑ (hod)`,
+    `e (hayed)`,
+    `ɛ (head)`,
+    `i (heed)`,
+    `ɪ (hid)`,
+    `o (hoed)`,
+    `ɔ (hawed)`,
+    `u (who'd)`,
+    `ʊ (hood)`,
+    `ʌ (hud)`
+    ) |>
+  pivot_longer(cols = everything(),
+    names_to = "Vowel", values_to = "Sex_effect") |>
+  group_by(Vowel) |>
+  summarise(Estimate = mean(Sex_effect),
+    `80% CrI lower` = quantile(Sex_effect, 0.10),
+    `80% CrI upper` = quantile(Sex_effect, 0.90),
+    .groups = "drop") |>
+  mutate(
+    `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No"))|>
+  mutate(
+    Direction = case_when(
+      `80% CrI lower` > 0 ~ "Positive",
+      `80% CrI upper` < 0 ~ "Negative",
+      TRUE ~ "Uncertain"))
+
+knitr::kable(f2_child_ci80, digits = 1)
+```
+
+From the tables above, we can see that for adults, our H1 holds true for for all vowels, where adult men and women show significant differences in both F1 and F2 frequency in the hypothesised direction (women produce higher-frequency F1 and F2 than men do), while this difference is only significant in some vowels for children, especially for F1.\
+In our statistical H1, we confidently defined the scientific H1 as true if and only if every single vowel produced by male and female speakers differ significantly in formant frequency. Our results therefore only support our scientific H1 for adult speakers, but not for child speakers. 
+
+#### H2: speaker-sex induced F1/F2 difference varies by vowel produced
+
+From the figures showing 80% CI distributions, it appears that the differences between male and female speakers' F1/F2 frequency varies quite a bit by vowel, but 'quite a bit' is not a statistical term, and we will now statistically verify it by comparing the sex:vowel interaction term in a pairwise manner.\
+
+```{r}
+#| label: vowel-pairs
+#| message: false
+vowels <- c(
+  "æ (had)",
+  "ɝ (heard)",
+  "ɑ (hod)",
+  "e (hayed)",
+  "ɛ (head)",
+  "i (heed)",
+  "ɪ (hid)",
+  "o (hoed)",
+  "ɔ (hawed)",
+  "u (who'd)",
+  "ʊ (hood)",
+  "ʌ (hud)"
+)
+
+pairs <- combn(vowels, 2, simplify = FALSE)
+```
+
+We will then use the list of vowel pairs above to create a tibble that compares each pair of sex:vowel interaction terms in the list.\ We will do this for all four models:
+
+```{r}
+#| label: vowel-diff-all-four
+f1_adult_vowel_diff_table <- purrr::map_dfr(
+  pairs,
+  \(x) {
+    diff_f1_adult <- f1_adult_edited_draws[[x[1]]] -
+            f1_adult_edited_draws[[x[2]]]
+
+    tibble(
+      Vowel_1 = x[1],
+      Vowel_2 = x[2],
+      Estimate = mean(diff_f1_adult),
+      `80% CrI lower` = quantile(diff_f1_adult, 0.10),
+      `80% CrI upper` = quantile(diff_f1_adult, 0.90),
+      `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No"))})
+
+f2_adult_vowel_diff_table <- purrr::map_dfr(
+  pairs,
+  \(x) {
+    diff_f2_adult <- f2_adult_edited_draws[[x[1]]] -
+            f2_adult_edited_draws[[x[2]]]
+
+    tibble(
+      Vowel_1 = x[1],
+      Vowel_2 = x[2],
+      Estimate = mean(diff_f2_adult),
+      `80% CrI lower` = quantile(diff_f2_adult, 0.10),
+      `80% CrI upper` = quantile(diff_f2_adult, 0.90),
+      `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No"))})
+
+f1_child_vowel_diff_table <- purrr::map_dfr(
+  pairs,
+  \(x) {
+    diff_f1_child <- f1_child_edited_draws[[x[1]]] -
+            f1_child_edited_draws[[x[2]]]
+
+    tibble(
+      Vowel_1 = x[1],
+      Vowel_2 = x[2],
+      Estimate = mean(diff_f1_child),
+      `80% CrI lower` = quantile(diff_f1_child, 0.10),
+      `80% CrI upper` = quantile(diff_f1_child, 0.90),
+      `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No"))})
+
+f2_child_vowel_diff_table <- purrr::map_dfr(
+  pairs,
+  \(x) {
+    diff_f2_child <- f2_child_edited_draws[[x[1]]] -
+            f2_child_edited_draws[[x[2]]]
+
+    tibble(
+      Vowel_1 = x[1],
+      Vowel_2 = x[2],
+      Estimate = mean(diff_f2_child),
+      `80% CrI lower` = quantile(diff_f2_child, 0.10),
+      `80% CrI upper` = quantile(diff_f2_child, 0.90),
+      `Excludes zero` = if_else(
+      `80% CrI lower` > 0 | `80% CrI upper` < 0,
+      "Yes",
+      "No"))})
+```
+
+
+Just like the MCMC traces, the tables generated from this are quite large (with each sex:vowel interaction term compared with every other sex:vowel interaction term), and we will have four of them in total. These tables are therefore also in the Appendix section.\
+However, we can look at some summary statistics of those tibbles right now. Our statistical H2 defines our scientific H2 as having at least one pair of interaction terms that significantly differ from each other. We can then look at the percentage of pairwise differences that are significant (i.e. CI interval excludes zero) in each of our models. If this percentage is greater than 0%, then we can conclude that the speaker-sex difference varies between different vowels.\
+The following code outputs a percentage for adult F1, adult F2, child F1, and child F2 models, in this order:
+```{r}
+#| label: f1-adult-diff-percent
+round(mean(f1_adult_vowel_diff_table$`Excludes zero` == "Yes") * 100, 1)
+```
+
+```{r}
+#| label: f2-adult-diff-percent
+round(mean(f2_adult_vowel_diff_table$`Excludes zero` == "Yes") * 100, 1)
+```
+
+```{r}
+#| label: f1-child-diff-percent
+round(mean(f1_child_vowel_diff_table$`Excludes zero` == "Yes") * 100, 1)
+```
+
+```{r}
+#| label: f2-child-diff-percent
+round(mean(f2_child_vowel_diff_table$`Excludes zero` == "Yes") * 100, 1)
+```
+
+We can see that for all four models, the percentage of significant differences is greater than zero. We can therefore conclude that by our metric, the speaker-sex induced differences in F1 and F2 frequency for both adult and child speakers do vary by the specific vowel produced, supporting out scientific H2.
+
+## Discussion
+
+### Speaker Sex and Formant Frequencies
+
+The results support H1 for adults and show a less consistent pattern for children. Across all 12 vowels, the estimated male–female differences in adult F1 and F2 were negative, and every central 80% credible interval (CrI) lay below zero (Tables 3–4). This extends the descriptive comparison reported by @hillenbrand_acoustic_1995 by quantifying uncertainty for each vowel in the same dataset. Among children, the corresponding intervals lay below zero for six vowels in F1 and nine in F2 (Tables 5–6). For example, boys’ estimated F2 for the vowel in 'who’d' was 185.2 Hz lower than girls’ (80% CrI for the male–female difference [−249.2, −119.9] Hz). For 'hoed', the estimated difference was −10.1 Hz, with an interval spanning both negative and positive values [−79.6, 59.5] Hz. The child results therefore support the predicted direction for several vowels, while leaving the direction uncertain for others. They provide partial support for H1 in children. 
+
+### Variation across vowels
+The pairwise posterior contrasts suggest that the magnitude of the sex difference varies across vowels, as predicted by H2. Among adults, for example, the estimated F1 difference was −164.7 Hz for hod and −49.1 Hz for heard. In the child F2 model, the direct comparison between the sex differences for heard and who’d was 159.6 Hz (80% CrI [64.5, 254.1] Hz), indicating a larger female advantage in F2 for who’d. Across the 66 vowel pairs in each model, the proportion of pairwise intervals excluding zero was 74.2% for adult F1, 80.3% for adult F2, 47.0% for child F1 and 24.2% for child F2. These proportions summarise how often individual contrasts gave a clear directional pattern at the reported interval level. They depend on both the magnitude and precision of the estimated contrasts, and the comparisons share vowels. The specific contrasts and their intervals therefore provide the basis for interpreting H2.\
+The vowel dependence also matters for phonetic interpretation. A single frequency offset in Hz would obscure the fact that the estimated separation between female and male speakers differs across the vowel inventory. Vocal tract dimensions and vowel-specific articulation could both contribute to this pattern. Because the data contain only acoustic measurements, the present analysis cannot determine how much either mechanism contributes or whether the estimated differences affect listeners’ perception of vowel categories.
+
+### The Role of Age Group
+The female–male separation was more consistent across vowels in adults than in children, especially for F1. The child sample was smaller, comprising 19 girls and 27 boys, and its posterior intervals were generally wider. The age groups were modelled separately, allowing each to have its own vowel-specific estimates. A direct estimate of how much the sex difference changes between adults and children would require a contrast between the age groups. A joint model including age group, speaker sex and vowel could estimate that contrast and quantify its uncertainty. The cross-sectional sample, in which the children were 10 to 12 years old, also limits what can be inferred about how these differences develop over time
+
+### Limitations and Future Analysis
+Each speaker contributed 12 vowel tokens. The models did not include speaker-level effects, so they did not explicitly account for possible correlations among measurements from the same speaker. This may affect the precision of the reported contrasts. A hierarchical reanalysis with a speaker-level random intercept would provide a way to assess how sensitive the conclusions are to this dependence. The models also assumed a common residual standard deviation within each age group and formant. Posterior predictive checks by vowel and speaker sex would help assess whether that assumption adequately represents variation within groups.\
+Finally, the findings concern static F1 and F2 measurements taken at a selected point in read /hVd/ words from a sample drawn mainly from Michigan’s lower peninsula. Their scope is therefore the acoustic patterns observed in this sample and recording context. Extending the analysis to formant trajectories, other phonetic contexts and speakers from other dialect regions would help establish how widely the observed patterns apply.
+
+## Conclusions
+
+This Bayesian reanalysis of @hillenbrand_acoustic_1995 examined differences in F1 and F2 between female and male speakers across 12 American English vowels, using separate models for adults and children. In adults, women had higher estimated F1 and F2 than men for all 12 vowels, and the central 80% credible intervals for these differences excluded zero. In children, the intervals supported the predicted direction for six vowels in F1 and nine in F2. The results therefore support H1 for adults and provide partial support for H1 in children.\
+Pairwise posterior comparisons showed that the magnitude of the sex difference varied across vowels for both formants in both age groups, supporting H2. The pattern was clearer across vowel pairs in adults, particularly for F2. The separate models describe the pattern within each age group. The magnitude of the difference between age groups remains to be estimated directly.\
+Each speaker contributed 12 vowel measurements, and the models did not explicitly account for dependence among measurements from the same speaker. A hierarchical reanalysis could assess how this dependence affects the uncertainty of the estimated contrasts. The conclusions apply to the static F1 and F2 measurements obtained from this sample in read /hVd/ words.
+
+## Appendix
+
+### MCMC chains
+
+Here are the MCMC trace plots. For each model, there is one 'main effect' plot and one 'interactions' plot.\
+For Adult F1:
+```{r}
+#| label: fig-mcmc-adult-f1
+#| message: false
+main_f1_adult_mcmc <- mcmc_trace(
+  f1_adult_draws,
+  pars = c(
+    "b_Intercept",
+    "b_sexMale",
+    "b_vowel3",
+    "b_vowelA",
+    "b_vowele",
+    "b_vowelE",
+    "b_voweli",
+    "b_vowelI",
+    "b_vowelo",
+    "b_vowelO",
+    "b_vowelu",
+    "b_vowelU",
+    "b_vowelV"))+
+   theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Adult F1 Main')
+
+ggsave('figures/main_f1_adult_mcmc.png', height = 10)
+main_f1_adult_mcmc
+
+interaction_f1_adult_mcmc <- mcmc_trace(
+  f1_adult_draws,
+  pars = c(
+    "b_sexMale:vowel3",
+    "b_sexMale:vowelA",
+    "b_sexMale:vowele",
+    "b_sexMale:vowelE",
+    "b_sexMale:voweli",
+    "b_sexMale:vowelI",
+    "b_sexMale:vowelo",
+    "b_sexMale:vowelO",
+    "b_sexMale:vowelu",
+    "b_sexMale:vowelU",
+    "b_sexMale:vowelV"))+
+  theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Adult F1 Interactions')
+
+ggsave('figures/interaction_f1_adult_mcmc.png', height = 10)
+interaction_f1_adult_mcmc
+```
+For Adult F2:
+```{r}
+#| label: fig-mcmc-adult-f2
+#| message: false
+main_f2_adult_mcmc <- mcmc_trace(
+  f2_adult_draws,
+  pars = c(
+    "b_Intercept",
+    "b_sexMale",
+    "b_vowel3",
+    "b_vowelA",
+    "b_vowele",
+    "b_vowelE",
+    "b_voweli",
+    "b_vowelI",
+    "b_vowelo",
+    "b_vowelO",
+    "b_vowelu",
+    "b_vowelU",
+    "b_vowelV"))+
+   theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Adult F2 Main')
+
+ggsave('figures/main_f2_adult_mcmc.png', height = 10)
+main_f2_adult_mcmc
+
+interaction_f2_adult_mcmc <- mcmc_trace(
+  f2_adult_draws,
+  pars = c(
+    "b_sexMale:vowel3",
+    "b_sexMale:vowelA",
+    "b_sexMale:vowele",
+    "b_sexMale:vowelE",
+    "b_sexMale:voweli",
+    "b_sexMale:vowelI",
+    "b_sexMale:vowelo",
+    "b_sexMale:vowelO",
+    "b_sexMale:vowelu",
+    "b_sexMale:vowelU",
+    "b_sexMale:vowelV"))+
+  theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Adult F2 Interactions')
+
+ggsave('figures/interaction_f2_adult_mcmc.png', height = 10)
+interaction_f2_adult_mcmc
+```
+For Child F1:
+```{r}
+#| label: fig-mcmc-child-f1
+#| message: false
+main_f1_child_mcmc <- mcmc_trace(
+  f1_child_draws,
+  pars = c(
+    "b_Intercept",
+    "b_sexMale",
+    "b_vowel3",
+    "b_vowelA",
+    "b_vowele",
+    "b_vowelE",
+    "b_voweli",
+    "b_vowelI",
+    "b_vowelo",
+    "b_vowelO",
+    "b_vowelu",
+    "b_vowelU",
+    "b_vowelV"))+
+   theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Child F1 Main')
+
+ggsave('figures/main_f1_child_mcmc.png', height = 10)
+main_f1_child_mcmc
+
+interaction_f1_child_mcmc <- mcmc_trace(
+  f1_child_draws,
+  pars = c(
+    "b_sexMale:vowel3",
+    "b_sexMale:vowelA",
+    "b_sexMale:vowele",
+    "b_sexMale:vowelE",
+    "b_sexMale:voweli",
+    "b_sexMale:vowelI",
+    "b_sexMale:vowelo",
+    "b_sexMale:vowelO",
+    "b_sexMale:vowelu",
+    "b_sexMale:vowelU",
+    "b_sexMale:vowelV"))+
+  theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Child F1 Interactions')
+
+ggsave('figures/interaction_f1_child_mcmc.png', height = 10)
+interaction_f1_child_mcmc
+```
+For Child F2:
+```{r}
+#| label: fig-mcmc-child-f2
+#| message: false
+main_f2_child_mcmc <- mcmc_trace(
+  f2_child_draws,
+  pars = c(
+    "b_Intercept",
+    "b_sexMale",
+    "b_vowel3",
+    "b_vowelA",
+    "b_vowele",
+    "b_vowelE",
+    "b_voweli",
+    "b_vowelI",
+    "b_vowelo",
+    "b_vowelO",
+    "b_vowelu",
+    "b_vowelU",
+    "b_vowelV"))+
+   theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Child F2 Main')
+
+ggsave('figures/main_f2_child_mcmc.png', height = 10)
+main_f2_child_mcmc
+
+interaction_f2_child_mcmc <- mcmc_trace(
+  f2_child_draws,
+  pars = c(
+    "b_sexMale:vowel3",
+    "b_sexMale:vowelA",
+    "b_sexMale:vowele",
+    "b_sexMale:vowelE",
+    "b_sexMale:voweli",
+    "b_sexMale:vowelI",
+    "b_sexMale:vowelo",
+    "b_sexMale:vowelO",
+    "b_sexMale:vowelu",
+    "b_sexMale:vowelU",
+    "b_sexMale:vowelV"))+
+  theme(axis.text.y = element_text(size = 6),
+    axis.text.x = element_text(size = 7),
+    strip.text = element_text(size = 7))+
+  labs(title = 'MCMC trace - Child F2 Interactions')
+
+ggsave('figures/interaction_f2_child_mcmc.png', height = 10)
+interaction_f2_child_mcmc
+```
+
+### H2 tables
+For Adult F1:
+```{r}
+#| label: tbl-f1-adult-diff-pairwise
+#| message: false
+knitr::kable(f1_adult_vowel_diff_table, digits = 1,
+  col.names = c(
+    "Vowel 1",
+    "Vowel 2",
+    "Estimated difference",
+    "80% CrI lower",
+    "80% CrI upper",
+    "Excludes zero" ))
+
+```
+For Adult F2:
+```{r}
+#| label: tbl-f2-adult-diff-pairwise
+#| message: false
+knitr::kable(f2_adult_vowel_diff_table, digits = 1,
+  col.names = c(
+    "Vowel 1",
+    "Vowel 2",
+    "Estimated difference",
+    "80% CrI lower",
+    "80% CrI upper",
+    "Excludes zero" ))
+
+```
+For Child F1:
+```{r}
+#| label: tbl-f1-child-diff-pairwise
+#| message: false
+knitr::kable(f1_child_vowel_diff_table, digits = 1,
+  col.names = c(
+    "Vowel 1",
+    "Vowel 2",
+    "Estimated difference",
+    "80% CrI lower",
+    "80% CrI upper",
+    "Excludes zero" ))
+
+```
+For Child F2:
+```{r}
+#| label: tbl-f2-child-diff-pairwise
+#| message: false
+knitr::kable(f2_child_vowel_diff_table, digits = 1,
+  col.names = c(
+    "Vowel 1",
+    "Vowel 2",
+    "Estimated difference",
+    "80% CrI lower",
+    "80% CrI upper",
+    "Excludes zero" ))
+
+```
